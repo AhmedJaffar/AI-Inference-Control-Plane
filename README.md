@@ -2,11 +2,9 @@
 
 # AI Inference Control Plane
 
-### Measure the economics. Preserve the outcome.
+Find out what each *accepted* AI answer costs, including the failed and retried calls, and compare models on the same tasks before you switch.
 
-A local-first toolkit for engineers investigating inference cost, evaluation quality, and model-selection tradeoffs.
-
-[![CI](https://github.com/Ajaffar1/AI-Inference-Control-Plane/actions/workflows/ci.yml/badge.svg)](https://github.com/Ajaffar1/AI-Inference-Control-Plane/actions/workflows/ci.yml)
+[![CI](https://github.com/AhmedJaffar/AI-Inference-Control-Plane/actions/workflows/ci.yml/badge.svg)](https://github.com/AhmedJaffar/AI-Inference-Control-Plane/actions/workflows/ci.yml)
 ![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-497c50)
 ![License MIT](https://img.shields.io/badge/license-MIT-a6c879)
 ![Runtime dependencies 0](https://img.shields.io/badge/runtime_dependencies-0-244b37)
@@ -42,12 +40,12 @@ Instrument an existing inference call, associate attempts with a logical task, p
 Requires Node.js 22+. No install step or provider key is needed for the demo.
 
 ```sh
-git clone --branch codex/r0-library-dashboard https://github.com/Ajaffar1/AI-Inference-Control-Plane.git
+git clone https://github.com/AhmedJaffar/AI-Inference-Control-Plane.git
 cd AI-Inference-Control-Plane
 npm run demo
 ```
 
-Open **http://127.0.0.1:3000**. The branch command previews PR #1 until it is merged. Demo writes are forbidden; the dashboard never calls a paid provider.
+Open **http://127.0.0.1:3000**. Demo writes are forbidden; the dashboard never calls a paid provider.
 
 ```sh
 npm test            # economics, statistics, storage, pricing and HTTP checks
