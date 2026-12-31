@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { EventStore } from './store.js';
@@ -6,8 +7,12 @@ import { summarize, frontier, validateEvent } from './index.js';
 import { diagnose } from './diagnostics.js';
 import { demoEvents } from './demo.js';
 
+const digest = value => createHash('sha256').update(value).digest();
+
 export function createServer({store, demo = false, token}) {
   const fixtures = demoEvents();
+  const expected = token ? digest(`Bearer ${token}`) : null;
+  const authorized = req => expected !== null && timingSafeEqual(digest(req.headers.authorization ?? ''), expected);
   return http.createServer(async (req, res) => {
     const json = (status, value) => {res.writeHead(status, {'Content-Type':'application/json', 'Cache-Control':'no-store'});res.end(JSON.stringify(value));};
     res.setHeader('X-Content-Type-Options','nosniff');
@@ -15,12 +20,13 @@ export function createServer({store, demo = false, token}) {
     try {
       const url = new URL(req.url, 'http://localhost');
       if (url.pathname.startsWith('/api/')) {
-        if (!demo && (!token || req.headers.authorization !== `Bearer ${token}`)) return json(401,{error:'Bearer token required'});
+        if (!demo && !authorized(req)) return json(401,{error:'Bearer token required'});
         if (req.method === 'GET' && url.pathname === '/api/report') {
-          let events = demo ? fixtures : await store.list();
+          const all = demo ? fixtures : await store.list();
+          let events = all;
           for (const key of ['project','task']) if (url.searchParams.get(key)) events = events.filter(e=>e[key]===url.searchParams.get(key));
           const rows = summarize(events);
-          return json(200,{demo, events, rows, frontier:frontier(rows), diagnostics:diagnose(events), projects:[...new Set((demo ? fixtures : await store.list()).map(e=>e.project))]});
+          return json(200,{demo, events, rows, frontier:frontier(rows), diagnostics:diagnose(events), projects:[...new Set(all.map(e=>e.project))]});
         }
         if (req.method === 'POST' && ['/api/events','/api/outcomes'].includes(url.pathname)) {
           if (demo) return json(403,{error:'Demo mode is read-only'});
@@ -31,7 +37,7 @@ export function createServer({store, demo = false, token}) {
             chunks.push(chunk);
           }
           const body = Buffer.concat(chunks).toString('utf8');
-          if (url.pathname === '/api/outcomes') {const outcome=JSON.parse(body);await store.recordOutcome(outcome.executionId,outcome.accepted);return json(201,{recorded:true});}
+          if (url.pathname === '/api/outcomes') {const outcome=JSON.parse(body);await store.recordOutcome(outcome?.executionId,outcome?.accepted);return json(201,{recorded:true});}
           const event = validateEvent(JSON.parse(body));
           await store.append(event);
           return json(201,{id:event.id});

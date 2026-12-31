@@ -38,13 +38,16 @@ export function pairedComparison(control, treatment, {seed=42, iterations=2000}=
     return map;
   };
   const a=validate(control),b=validate(treatment);
-  const paired=[...a].filter(([id])=>b.has(id)).sort(([x],[y])=>x.localeCompare(y)).map(([id,row])=>({cost:b.get(id).cost-row.cost,quality:Number(b.get(id).accepted)-Number(row.accepted)}));
+  const paired=[...a].filter(([id])=>b.has(id)).sort(([x],[y])=>x<y?-1:x>y?1:0).map(([id,row])=>({cost:b.get(id).cost-row.cost,quality:Number(b.get(id).accepted)-Number(row.accepted)}));
   if(!paired.length) return {pairedTasks:0,excludedControl:a.size,excludedTreatment:b.size,costDelta:null,acceptanceDelta:null};
   const random=seededRandom(seed), costSamples=[],qualitySamples=[];
   for(let i=0;i<iterations;i++){let c=0,q=0;for(let j=0;j<paired.length;j++){const p=paired[Math.floor(random()*paired.length)];c+=p.cost;q+=p.quality;}costSamples.push(c/paired.length);qualitySamples.push(q/paired.length);}
   const summarize = (key,samples) => {samples.sort((a,b)=>a-b);return {mean:paired.reduce((s,p)=>s+p[key],0)/paired.length,lower:samples[Math.floor(iterations*.025)],upper:samples[Math.ceil(iterations*.975)-1]};};
   return {pairedTasks:paired.length,excludedControl:a.size-paired.length,excludedTreatment:b.size-paired.length,costDelta:summarize('cost',costSamples),acceptanceDelta:summarize('quality',qualitySamples),seed,iterations,method:'paired task bootstrap, percentile 95% intervals',caveat:'Small or unrepresentative task sets cannot establish production superiority.'};
 }
+
+// Budgets are decimal dollars, so 0.1+0.1+0.1 must fit in 0.3. One nanodollar is the ledger's resolution.
+const exceeds = (amount, limit) => amount - limit > 1e-9;
 
 /** Adapter-injected, bounded execution. Reserves caller estimates before dispatch. */
 export async function runBenchmark({manifest, execute, evaluate, concurrency=2, spendLimit=1, signal}) {
@@ -56,12 +59,18 @@ export async function runBenchmark({manifest, execute, evaluate, concurrency=2, 
   for(const c of manifest.configurations)if(!Number.isFinite(c.estimatedMaxCost)||c.estimatedMaxCost<0)throw new TypeError('Each configuration requires an estimatedMaxCost');
   const hash=manifestHash(manifest), jobs=manifest.tasks.flatMap(task=>manifest.configurations.map(configuration=>({task,configuration}))), results=Array(jobs.length);
   let next=0, actualSpend=0,reserved=0,unknownCosts=0;
+  const running=new Set();
   async function worker(){
     while(next<jobs.length){
       const index=next++,{task,configuration}=jobs[index];
+      // Calls usually cost less than reserved, so wait for running ones before giving up on a task that could still fit.
+      while(!signal?.aborted&&!unknownCosts&&running.size&&exceeds(actualSpend+reserved+configuration.estimatedMaxCost,spendLimit)&&!exceeds(actualSpend+configuration.estimatedMaxCost,spendLimit))await Promise.race(running);
       if(signal?.aborted){results[index]={taskId:task.id,configurationId:configuration.id,status:'cancelled'};continue;}
-      if(unknownCosts || actualSpend+reserved+configuration.estimatedMaxCost>spendLimit){results[index]={taskId:task.id,configurationId:configuration.id,status:'budget_skipped'};continue;}
+      if(unknownCosts || exceeds(actualSpend+reserved+configuration.estimatedMaxCost,spendLimit)){results[index]={taskId:task.id,configurationId:configuration.id,status:'budget_skipped'};continue;}
       reserved+=configuration.estimatedMaxCost;
+      let finished;
+      const call=new Promise(resolve=>{finished=resolve;});
+      running.add(call);
       let cost=null,result;
       const base={taskId:task.id,configurationId:configuration.id};
       try {
@@ -71,9 +80,9 @@ export async function runBenchmark({manifest, execute, evaluate, concurrency=2, 
         try {const accepted=await evaluate({task,configuration,output:result.output,signal});if(typeof accepted!=='boolean')throw new TypeError('Evaluator must return boolean');results[index]={...base,status:'completed',cost,accepted};}
         catch {results[index]={...base,status:'evaluation_failed',cost,accepted:null};}
       }catch(error){if(Number.isFinite(error?.cost)&&error.cost>=0)cost=error.cost;results[index]={...base,status:'execution_failed',cost,accepted:null};}
-      finally {reserved-=configuration.estimatedMaxCost;if(cost===null)unknownCosts++;else actualSpend+=cost;}
+      finally {reserved-=configuration.estimatedMaxCost;if(cost===null)unknownCosts++;else actualSpend+=cost;running.delete(call);finished();}
     }
   }
   await Promise.all(Array.from({length:Math.min(concurrency,jobs.length)},worker));
-  return {manifestHash:hash,manifest,actualSpend,unknownCosts,spendLimit,budgetExceeded:actualSpend>spendLimit,results,limits:'Reservations rely on caller estimates. In-flight calls and provider billing can exceed the limit. Evaluation costs must be tracked separately.'};
+  return {manifestHash:hash,manifest,actualSpend,unknownCosts,spendLimit,budgetExceeded:exceeds(actualSpend,spendLimit),results,limits:'Reservations rely on caller estimates. In-flight calls and provider billing can exceed the limit. Evaluation costs must be tracked separately.'};
 }
