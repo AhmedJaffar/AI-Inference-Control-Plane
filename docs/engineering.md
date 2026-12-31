@@ -38,7 +38,7 @@ const result = await tracker.track(metadata, async () => {
 });
 ```
 
-`metadata` supplies project/task/provider/model and reviewed rates. Missing usage yields an unpriced event. Store prompts and outputs outside telemetry if your application requires them. No provider calls are performed by the supplied synthetic examples.
+`metadata` supplies project/task/provider/model and reviewed rates. Missing usage yields an unpriced event. Store prompts and outputs outside telemetry if your application requires them: `EventStore` rejects events with unknown fields, and `createEvent` keeps only the token counts from a usage object. No provider calls are performed by the supplied synthetic examples.
 
 ## Pricing provenance
 
@@ -56,7 +56,7 @@ A manifest contains unique tasks and configurations, explicit dataset/prompt/rub
 
 States: `completed`, `execution_failed`, `evaluation_failed`, `budget_skipped`, `cancelled`. Cancellation stops dispatch and passes an AbortSignal to adapters; only adapters can actually cancel a running external call. Grading costs are not included in inference costs; instrument them separately.
 
-Reservations are estimates. Active calls can overrun a spend ceiling, and underestimated calls can exceed it. Unknown execution cost stops future dispatch, while already-running calls finish. The runner is in-memory and does not resume after a crash. A future durable job ledger must persist dispatch intent before issuing provider calls.
+Reservations are estimates. A task that does not fit beside running calls waits for them to release unused budget, and is skipped only if it still does not fit. Active calls can overrun a spend ceiling, and underestimated calls can exceed it. Unknown execution cost stops future dispatch, while already-running calls finish. The runner is in-memory and does not resume after a crash. A future durable job ledger must persist dispatch intent before issuing provider calls.
 
 ## Statistical interpretation
 
@@ -70,7 +70,7 @@ The synthetic benchmark intentionally shows a cheaper treatment losing acceptanc
 
 HTTP bodies are limited to 64 KiB and decoded after byte accumulation to preserve split UTF-8. Event timestamps are canonical UTC strings. Invalid URLs and records return 400. API data access requires a local bearer token; demo writes are forbidden. This is not multi-tenant authentication.
 
-JSONL records are not encrypted, tamper-evident or transactional across processes. Keep one writer process, private filesystem access and backups. Outcome observations append separately, with latest journal order winning. The store is O(n) per append and report, suitable for evaluation-scale local usage only.
+JSONL records are not encrypted, tamper-evident or transactional across processes. Keep one writer process, private filesystem access and backups. Outcome observations append separately, with latest journal order winning. An unfinished last line, left by a crash during a write, is ignored and removed by the next write. Damage anywhere else stops reads and writes with an error naming the record. The store is O(n) per append and report, suitable for evaluation-scale local usage only.
 
 The diagnostic report exposes unknown prices, failed calls, duplicate IDs, retries, cache token ratio and pricing versions. Cache token ratio is a usage ratio, not avoided spend. Diagnostics do not reconcile provider invoices or validate source authenticity.
 

@@ -25,19 +25,37 @@ export function priceUsage(usage, rates) {
   return { status: 'priced', nanoUsd: nano.toString(), usd: Number(nano) / 1e9, rateVersion: rates.version };
 }
 
+const unpriced = () => ({ status: 'unknown', usd: null, nanoUsd: null });
+const eventFields = new Set(['schemaVersion', 'id', 'executionId', 'timestamp', 'project', 'task', 'provider', 'model', 'usage', 'rates', 'latencyMs', 'status', 'accepted', 'cost']);
+const usageFields = ['inputTokens', 'cachedInputTokens', 'outputTokens'];
+
+/** Refuse to store anything but known fields, so prompts and outputs cannot slip into telemetry. */
+export function assertMetadataOnly(event) {
+  const unknown = [
+    ...Object.keys(event).filter(key => !eventFields.has(key)),
+    ...Object.keys(event.usage ?? {}).filter(key => !usageFields.includes(key)).map(key => `usage.${key}`)
+  ];
+  if (unknown.length) throw new TypeError(`Unknown event fields: ${unknown.join(', ').slice(0, 200)}`);
+  return event;
+}
+
 export function validateEvent(event) {
+  if (event === null || typeof event !== 'object' || Array.isArray(event)) throw new TypeError('Event must be an object');
   for (const key of ['id', 'executionId', 'project', 'task', 'provider', 'model']) required(event[key], key);
   if (!['completed', 'failed'].includes(event.status)) throw new TypeError('Invalid status');
   if (![null, true, false].includes(event.accepted)) throw new TypeError('Invalid outcome');
   if (!Number.isFinite(event.latencyMs) || event.latencyMs < 0) throw new TypeError('Invalid latency');
   if (typeof event.timestamp !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(event.timestamp) || !Number.isFinite(Date.parse(event.timestamp)) || new Date(event.timestamp).toISOString() !== event.timestamp) throw new TypeError('Invalid timestamp');
-  const expected = event.usage === null ? {status:'unknown', nanoUsd:null, usd:null} : priceUsage(event.usage, event.rates);
-  if (JSON.stringify(expected) !== JSON.stringify(event.cost)) throw new TypeError('Cost does not match usage and rates');
+  const expected = event.usage === null ? unpriced() : priceUsage(event.usage, event.rates);
+  // Compare by field: other JSON writers may emit the same cost with its keys in another order.
+  if (!event.cost || ['status', 'nanoUsd', 'usd', 'rateVersion'].some(key => event.cost[key] !== expected[key])) throw new TypeError('Cost does not match usage and rates');
   return event;
 }
 
 export function createEvent({ executionId = randomUUID(), project, task, provider, model, usage = null, rates = null, latencyMs = 0, status = 'completed', accepted = null }) {
-  return validateEvent({ schemaVersion: 1, id: randomUUID(), executionId, timestamp: new Date().toISOString(), project, task, provider, model, usage, rates, latencyMs, status, accepted, cost: usage === null ? {status:'unknown', nanoUsd:null, usd:null} : priceUsage(usage, rates) });
+  // Provider usage objects often carry extra fields; keep only the billable counts.
+  if (usage !== null) usage = Object.fromEntries(usageFields.filter(key => usage[key] !== undefined).map(key => [key, usage[key]]));
+  return validateEvent({ schemaVersion: 1, id: randomUUID(), executionId, timestamp: new Date().toISOString(), project, task, provider, model, usage, rates, latencyMs, status, accepted, cost: usage === null ? unpriced() : priceUsage(usage, rates) });
 }
 
 /** Caller supplies a provider call returning {output, usage}; no prompts are retained. */
@@ -75,7 +93,8 @@ export function summarize(events) {
     const g = groups.get(key);
     g.attempts++;
     if (event.cost.nanoUsd === null) g.unpriced++; else g.nano += BigInt(event.cost.nanoUsd);
-    g.executions.set(event.executionId, event.accepted);
+    // A later attempt without an outcome must not erase one that was already recorded.
+    if (event.accepted !== null || !g.executions.has(event.executionId)) g.executions.set(event.executionId, event.accepted);
     g.latencies.push(event.latencyMs);
   }
   return [...groups.values()].map(g => {
